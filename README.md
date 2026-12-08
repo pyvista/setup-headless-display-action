@@ -97,6 +97,40 @@ jobs:
           install-mesa3d-offscreen: true
   ```
 
+- `cache` (default `false`): set to `true` to cache the `.deb` files the
+  action installs on Linux with [`actions/cache`](https://github.com/actions/cache).
+  On a cache hit the packages are installed straight from those files, without
+  `apt-get update` and without contacting any mirror, so a mirror outage no
+  longer fails the job. If installing from the cache fails for any reason, the
+  action falls back to downloading as usual. For example:
+
+  ```yml
+      - uses: pyvista/setup-headless-display-action@v3
+        with:
+          qt: true
+          cache: true
+  ```
+
+  The key covers the requested packages and every package already installed on
+  the runner, so each new runner image (usually weekly on GitHub-hosted
+  runners) downloads once and saves a new entry. The entry holds the packages
+  the image lacked plus newer versions of some it already had (Mesa, mostly).
+  On GitHub-hosted runners that is about 15–30 MB with `qt: true` on x86_64
+  and about 80 MB with `wm: weston` on arm64. It counts against your
+  repository's 10 GB cache quota, which is why this is opt-in. Caches
+  saved by pull request runs are only visible to that pull request, so let a
+  run on your default branch fill it.
+
+  On macOS and Windows this input is ignored.
+
+- `cache-key-prefix` (default `setup-headless-display-apt`): prefix of the
+  cache key; change it to start from an empty cache.
+
+### Outputs
+
+- `cache-hit`: `true` if the Linux packages were installed from the cache
+  without network access, `false` otherwise.
+
 ### 🖼️ PyVista Example
 
 ```yml

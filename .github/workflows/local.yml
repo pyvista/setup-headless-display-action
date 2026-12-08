@@ -119,3 +119,75 @@ jobs:
         if: always() && matrix.wm == 'weston'
         run: cat "$WESTON_LOG" || true
         shell: bash
+
+  # The cache input, end to end: the first job fills a cache entry no other run
+  # can have made (the prefix carries the run id), the second restores it on a
+  # fresh runner of the same image with apt unable to reach any mirror.
+  cache-fill:
+    strategy:
+      fail-fast: false
+      matrix: &cache-matrix
+        include:
+          - os: ubuntu-26.04
+            qt: true
+            wm: herbstluftwm
+          - os: ubuntu-22.04
+            qt: true
+            wm: herbstluftwm
+          - os: ubuntu-26.04-arm
+            qt: true
+            wm: weston
+          - os: ubuntu-slim
+            qt: false
+            wm: "false"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test Action
+        id: action
+        uses: ./
+        with:
+          qt: ${{ matrix.qt }}
+          wm: ${{ matrix.wm }}
+          cache: true
+          cache-key-prefix: ci-${{ github.run_id }}
+      - name: Check that nothing came from the cache
+        if: steps.action.outputs.cache-hit != 'false'
+        run: |
+          echo "::error::cache-hit is '${{ steps.action.outputs.cache-hit }}' on an empty cache"
+          exit 1
+
+  cache-hit:
+    needs: cache-fill
+    strategy:
+      fail-fast: false
+      matrix: *cache-matrix
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cut apt off from the network
+        shell: bash
+        run: |
+          # Every apt download now fails at once, so the next step can only
+          # pass by installing everything from the restored cache.
+          sudo=()
+          if [[ "$(id -u)" -ne 0 ]]; then
+            sudo=(sudo)
+          fi
+          printf 'Acquire::http::Proxy "http://127.0.0.1:9/";\nAcquire::https::Proxy "http://127.0.0.1:9/";\n' \
+            | "${sudo[@]}" tee /etc/apt/apt.conf.d/99-test-offline
+      - name: Test Action
+        id: action
+        uses: ./
+        with:
+          qt: ${{ matrix.qt }}
+          wm: ${{ matrix.wm }}
+          cache: true
+          cache-key-prefix: ci-${{ github.run_id }}
+      - name: Check that everything came from the cache
+        if: steps.action.outputs.cache-hit != 'true'
+        run: |
+          echo "::error::cache-hit is '${{ steps.action.outputs.cache-hit }}' after cache-fill"
+          exit 1

@@ -37,27 +37,43 @@ inputs:
       This is only used on Windows.
     required: false
     default: "true"
+  cache:
+    description: |
+      Cache the .deb files installed on Linux with actions/cache, so a later
+      run on the same runner image installs them without contacting the
+      Ubuntu mirrors at all (no `apt-get update`). Off by default because the
+      cache counts against the calling repository's cache quota.
+    required: false
+    default: "false"
+  cache-key-prefix:
+    description: |
+      Prefix of the cache key used when `cache` is "true". Change it to start
+      from an empty cache.
+    required: false
+    default: "setup-headless-display-apt"
+outputs:
+  cache-hit:
+    description: |
+      "true" if the Linux packages were installed from the cache without
+      network access, "false" otherwise (including when `cache` is "false" and
+      on macOS and Windows).
+    value: ${{ steps.linux-install.outputs.cache-hit || 'false' }}
 branding:
   icon: "monitor"
   color: "blue"
 runs:
   using: "composite"
   steps:
-    - name: Install Linux dependencies
+    - name: Resolve Linux dependencies
+      id: linux-packages
       if: runner.os == 'Linux'
       shell: bash
       env:
         QT: ${{ inputs.qt }}
         WM: ${{ inputs.wm }}
+        CACHE: ${{ inputs.cache }}
+        CACHE_KEY_PREFIX: ${{ inputs.cache-key-prefix }}
       run: |
-        # Bail out on a stalled mirror connection and retry instead of hanging for hours
-        opts=(
-          -o Acquire::Retries=3
-          -o Acquire::http::Timeout=30
-          -o Acquire::https::Timeout=30
-          -o DPkg::Lock::Timeout=120  # wait out unattended-upgrades rather than erroring
-          -o Dpkg::Options::=--force-unsafe-io  # no fsync; the runner is ephemeral
-        )
         packages=(libglx-mesa0 libgl1)
         if [[ "$WM" == "weston" ]]; then
           # weston pulls in libwayland-server0/libdrm; the rest is what a Mesa
@@ -104,15 +120,111 @@ runs:
             x11-utils
           )
         fi
+        echo "packages=${packages[*]}" >> "$GITHUB_OUTPUT"
+        if [[ "$CACHE" == "true" ]]; then
+          # The key covers everything that decides which .debs apt fetches: the
+          # packages asked for and every package the image already has. A new
+          # runner image therefore starts a new entry instead of reusing .debs
+          # resolved against a different set of installed versions.
+          source /etc/os-release
+          state=$(
+            {
+              printf '%s\n' "${packages[@]}" | sort -u
+              dpkg-query -W -f='${Package}:${Architecture}=${Version}\n' | sort
+            } | sha256sum | cut -c1-16
+          )
+          {
+            echo "cache-key=${CACHE_KEY_PREFIX}-v1-${ID}-${VERSION_ID}-$(dpkg --print-architecture)-${state}"
+            echo "cache-dir=${RUNNER_TEMP}/setup-headless-display-apt"
+          } >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Restore cached Linux dependencies
+      id: linux-cache
+      if: runner.os == 'Linux' && inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ steps.linux-packages.outputs.cache-dir }}
+        key: ${{ steps.linux-packages.outputs.cache-key }}
+
+    - name: Install Linux dependencies
+      id: linux-install
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.linux-packages.outputs.packages }}
+        CACHE: ${{ inputs.cache }}
+        CACHE_DIR: ${{ steps.linux-packages.outputs.cache-dir }}
+        CACHE_HIT: ${{ steps.linux-cache.outputs.cache-hit }}
+      run: |
+        # Bail out on a stalled mirror connection and retry instead of hanging for hours
+        opts=(
+          -o Acquire::Retries=3
+          -o Acquire::http::Timeout=30
+          -o Acquire::https::Timeout=30
+          -o DPkg::Lock::Timeout=120  # wait out unattended-upgrades rather than erroring
+          -o Dpkg::Options::=--force-unsafe-io  # no fsync; the runner is ephemeral
+        )
+        read -r -a packages <<< "$PACKAGES"
         # Container-based runners (ubuntu-slim) already run as root and may
         # ship no sudo at all, so ask for it only when it is actually needed.
         sudo=()
         if [[ "$(id -u)" -ne 0 ]]; then
           sudo=(sudo)
         fi
+        apt_install() {
+          "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive timeout 10m apt-get install -y "${opts[@]}" "$@"
+        }
+        if [[ "$CACHE_HIT" == "true" ]]; then
+          # Skip `apt-get update` entirely: that is the step that hangs when a
+          # mirror does. The key matched, so this image already resolved the
+          # packages to exactly these files, and passing them as local .debs
+          # lets apt install them without any package lists. With no sources
+          # configured apt cannot reach a mirror at all, so anything still
+          # missing fails here instead of becoming a network fetch (and
+          # --no-download cannot do this: apt rejects it for local .debs).
+          shopt -s nullglob
+          debs=("$CACHE_DIR"/*.deb)
+          shopt -u nullglob
+          no_sources=$(mktemp -d)
+          touch "$no_sources/sources.list"
+          if apt_install -o "Dir::Etc::SourceList=$no_sources/sources.list" -o "Dir::Etc::SourceParts=$no_sources" "${debs[@]}" "${packages[@]}"; then
+            echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+            exit 0
+
+          fi
+          echo "::warning::Installing from the cached .debs failed; downloading the packages instead"
+        fi
+        if [[ "$CACHE" == "true" ]]; then
+          # Our own archive directory rather than /var/cache/apt/archives:
+          # container images often empty that one after every install
+          # (docker-clean), and actions/cache/save, running as the runner
+          # user, has to be able to read whatever ends up in it.
+          "${sudo[@]}" rm -rf "$CACHE_DIR"
+          "${sudo[@]}" mkdir -p "$CACHE_DIR/partial"
+          opts+=(
+            -o "Dir::Cache::Archives=$CACHE_DIR"
+            -o APT::Keep-Downloaded-Packages=true
+          )
+        fi
         # `timeout` backstops hangs the apt-level timeouts above do not cover
         "${sudo[@]}" timeout 5m apt-get update "${opts[@]}"
-        "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive timeout 10m apt-get install -y "${opts[@]}" "${packages[@]}"
+        apt_install "${packages[@]}"
+        if [[ "$CACHE" == "true" ]]; then
+          "${sudo[@]}" rm -rf "$CACHE_DIR/partial" "$CACHE_DIR/lock"
+          "${sudo[@]}" chown -R "$(id -u):$(id -g)" "$CACHE_DIR"
+          # Also keeps the entry non-empty when the image already had
+          # everything and apt downloaded nothing.
+          printf '%s\n' "${packages[@]}" > "$CACHE_DIR/packages.txt"
+        fi
+        echo "cache-hit=false" >> "$GITHUB_OUTPUT"
+
+    - name: Save Linux dependencies to the cache
+      if: runner.os == 'Linux' && inputs.cache == 'true' && steps.linux-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ steps.linux-packages.outputs.cache-dir }}
+        key: ${{ steps.linux-packages.outputs.cache-key }}
 
     - name: Determine OpenGL version to install on Windows
       if: runner.os == 'Windows'
