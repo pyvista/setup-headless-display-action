@@ -113,9 +113,11 @@ jobs:
 
   The key covers the requested packages and every package already installed on
   the runner, so each new runner image (usually weekly on GitHub-hosted
-  runners) downloads once and saves a new entry. The entry holds only what the
-  image lacked, which on GitHub-hosted Ubuntu images is a few MB, but it counts
-  against your repository's cache quota, which is why this is opt-in. Caches
+  runners) downloads once and saves a new entry. The entry holds the packages
+  the image lacked plus newer versions of some it already had (Mesa, mostly).
+  On GitHub-hosted runners that is about 15–30 MB with `qt: true` on x86_64
+  and about 80 MB with `wm: weston` on arm64. It counts against your
+  repository's 10 GB cache quota, which is why this is opt-in. Caches
   saved by pull request runs are only visible to that pull request, so let a
   run on your default branch fill it.
 
