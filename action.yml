@@ -191,6 +191,7 @@ runs:
           if apt_install -o "Dir::Etc::SourceList=$no_sources/sources.list" -o "Dir::Etc::SourceParts=$no_sources" "${debs[@]}" "${packages[@]}"; then
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
             exit 0
+
           fi
           echo "::warning::Installing from the cached .debs failed; downloading the packages instead"
         fi
