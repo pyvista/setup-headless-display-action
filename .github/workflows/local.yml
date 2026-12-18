@@ -122,7 +122,11 @@ jobs:
 
   # The cache input, end to end: the first job fills a cache entry no other run
   # can have made (the prefix carries the run id), the second restores it on a
-  # fresh runner of the same image with apt unable to reach any mirror.
+  # fresh runner with apt unable to reach any mirror. GitHub does not promise
+  # that both land on the same system: a new image may be rolling out, and
+  # the same image version runs on Azure and on AWS hosts with different
+  # packages installed. The key then differs, the second job has nothing to
+  # restore, and it can only report that instead of testing the offline path.
   cache-fill:
     strategy:
       fail-fast: false
@@ -180,14 +184,83 @@ jobs:
             | "${sudo[@]}" tee /etc/apt/apt.conf.d/99-test-offline
       - name: Test Action
         id: action
+        # Judged by the next steps: failing is right when cache-fill saved
+        # nothing this runner can use
+        continue-on-error: true
         uses: ./
         with:
           qt: ${{ matrix.qt }}
           wm: ${{ matrix.wm }}
           cache: true
           cache-key-prefix: ci-${{ github.run_id }}
+      - name: Look for the entry cache-fill saved under this runner's key
+        id: lookup
+        if: steps.action.outputs.cache-key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/setup-headless-display-apt
+          key: ${{ steps.action.outputs.cache-key }}
+          lookup-only: true
       - name: Check that everything came from the cache
-        if: steps.action.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          KEY: ${{ steps.action.outputs.cache-key }}
+          FOUND: ${{ steps.lookup.outputs.cache-hit }}
+          OUTCOME: ${{ steps.action.outcome }}
+          HIT: ${{ steps.action.outputs.cache-hit }}
         run: |
-          echo "::error::cache-hit is '${{ steps.action.outputs.cache-hit }}' after cache-fill"
-          exit 1
+          if [[ -z "$KEY" ]]; then
+            echo "::error::The action set no cache-key output"
+            exit 1
+          fi
+          if [[ "$FOUND" != "true" ]]; then
+            echo "::warning::Nothing saved under $KEY: this runner (image ${ImageVersion:-unknown}) has other packages installed than the cache-fill job's, so the offline install was not tested here"
+            exit 0
+          fi
+          if [[ "$OUTCOME" != "success" || "$HIT" != "true" ]]; then
+            echo "::error::$KEY was saved by cache-fill, but the action ended with outcome '$OUTCOME' and cache-hit '$HIT'"
+            exit 1
+          fi
+
+  # The other side of the hit job: with nothing cached and no network, the
+  # action must fail, and still report cache-hit=false and the key it used,
+  # which is what lets the hit job tell a miss from a broken install.
+  cache-miss-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cut apt off from the network
+        shell: bash
+        run: |
+          printf 'Acquire::http::Proxy "http://127.0.0.1:9/";\nAcquire::https::Proxy "http://127.0.0.1:9/";\n' \
+            | sudo tee /etc/apt/apt.conf.d/99-test-offline
+      - name: Test Action
+        id: action
+        continue-on-error: true
+        uses: ./
+        with:
+          cache: true
+          cache-key-prefix: ci-${{ github.run_id }}-never-saved
+      - name: Check the failure and the outputs
+        shell: bash
+        env:
+          PREFIX: ci-${{ github.run_id }}-never-saved
+          KEY: ${{ steps.action.outputs.cache-key }}
+          OUTCOME: ${{ steps.action.outcome }}
+          HIT: ${{ steps.action.outputs.cache-hit }}
+        run: |
+          status=0
+          if [[ "$OUTCOME" != "failure" ]]; then
+            echo "::error::The action ended with outcome '$OUTCOME' without network or cache"
+            status=1
+          fi
+          if [[ "$HIT" != "false" ]]; then
+            echo "::error::cache-hit is '$HIT', expected 'false'"
+            status=1
+          fi
+          if [[ "$KEY" != "$PREFIX-v1-"* ]]; then
+            echo "::error::cache-key is '$KEY', expected it to start with '$PREFIX-v1-'"
+            status=1
+          fi
+          exit "$status"

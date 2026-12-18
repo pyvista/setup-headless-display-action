@@ -58,6 +58,12 @@ outputs:
       network access, "false" otherwise (including when `cache` is "false" and
       on macOS and Windows).
     value: ${{ steps.linux-install.outputs.cache-hit || 'false' }}
+  cache-key:
+    description: |
+      The cache key looked up on Linux when `cache` is "true", empty
+      otherwise. It is set before anything is installed, so it is available
+      even when the install fails.
+    value: ${{ steps.linux-packages.outputs.cache-key }}
 branding:
   icon: "monitor"
   color: "blue"

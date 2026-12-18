@@ -113,7 +113,10 @@ jobs:
 
   The key covers the requested packages and every package already installed on
   the runner, so each new runner image (usually weekly on GitHub-hosted
-  runners) downloads once and saves a new entry. The entry holds the packages
+  runners) downloads once and saves a new entry. GitHub runs the same image
+  version on Azure and on AWS hosts with different packages installed, so
+  expect an entry for each, and a job on a system nobody has cached yet still
+  needs the mirrors. The entry holds the packages
   the image lacked plus newer versions of some it already had (Mesa, mostly).
   On GitHub-hosted runners that is about 15–30 MB with `qt: true` on x86_64
   and about 80 MB with `wm: weston` on arm64. It counts against your
@@ -130,6 +133,9 @@ jobs:
 
 - `cache-hit`: `true` if the Linux packages were installed from the cache
   without network access, `false` otherwise.
+- `cache-key`: the cache key used on Linux when `cache` is `true`, empty
+  otherwise. It is set even when the install fails, so a later step can look
+  up whether an entry for it exists.
 
 ### 🖼️ PyVista Example
 
