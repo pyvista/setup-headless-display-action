@@ -235,9 +235,12 @@ runs:
     - name: Determine OpenGL version to install on Windows
       if: runner.os == 'Windows'
       shell: bash
+      env:
+        MESA3D_RELEASE: ${{ inputs.mesa3d-release }}
+        INSTALL_OFFSCREEN: ${{ inputs.install-mesa3d-offscreen }}
       run: |
-        if [ "${{ inputs.mesa3d-release }}" == "latest" ]; then
-          if [[ "${{ inputs.install-mesa3d-offscreen }}" == "true" ]]; then
+        if [[ "$MESA3D_RELEASE" == "latest" ]]; then
+          if [[ "$INSTALL_OFFSCREEN" == "true" ]]; then
             echo "Using latest Mesa3D release with off-screen renderer..."
             export MESA3D_VERSION=25.0.7
           else
@@ -246,9 +249,14 @@ runs:
           fi
         else
           echo "Using specified Mesa3D release version..."
-          export MESA3D_VERSION=${{ inputs.mesa3d-release }}
+          export MESA3D_VERSION="$MESA3D_RELEASE"
         fi
-        echo "MESA3D_VERSION=${MESA3D_VERSION}" | tee -a $GITHUB_ENV
+        # This ends up in a URL, paths, and cmd.exe command lines
+        if ! [[ "$MESA3D_VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          echo "::error::Could not determine a valid Mesa3D release version"
+          exit 1
+        fi
+        echo "MESA3D_VERSION=${MESA3D_VERSION}" | tee -a "$GITHUB_ENV"
 
     - name: Enable Mesa3D off-screen renderer on Windows
       if: runner.os == 'Windows' && inputs.install-mesa3d-offscreen == 'true'
