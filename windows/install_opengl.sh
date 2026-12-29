@@ -9,8 +9,8 @@ if [ -z "${MESA3D_VERSION}" ]; then
 fi
 
 NAME="mesa3d-${MESA3D_VERSION}-release-msvc"
-curl -LO --retry 3 --connect-timeout 30 --speed-limit 1000 --speed-time 60 --ssl-no-revoke https://github.com/pal1000/mesa-dist-win/releases/download/${MESA3D_VERSION}/${NAME}.7z
-7z x ${NAME}.7z -o./${NAME}
+curl -LO --retry 3 --connect-timeout 30 --speed-limit 1000 --speed-time 60 --ssl-no-revoke "https://github.com/pal1000/mesa-dist-win/releases/download/${MESA3D_VERSION}/${NAME}.7z"
+7z x "${NAME}.7z" "-o./${NAME}"
 # Run systemwidedeploy.cmd file:
 #  option 1) Install OpenGL drivers 
 #  option 5) Mesa3D off-screen render driver gallium version (osmesa gallium)
@@ -21,7 +21,7 @@ if [ "${MESA3D_OFFSCREEN}" == "true" ]; then
   cmd.exe //c "${NAME}\systemwidedeploy.cmd 5"
 fi
 cmd.exe //c "${NAME}\systemwidedeploy.cmd 7"
-rm -Rf ${NAME}
+rm -Rf "${NAME}"
 # takeown "/f" "C:\Windows\System32\opengl32.dll"
 # icacls "C:\Windows\System32\opengl32.dll" /grant "$USERNAME:F"
 ls -alt /C/Windows/System32/opengl32.dll
